@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title> Novena Jorge Elicer 2026</title>
+  <title>Escáner Novena Jorge Elicer 2026</title>
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Fuente Inter -->
@@ -188,4 +188,415 @@
     // =========================================================================
     // CONFIGURACIÓN DE GOOGLE FORMS (Novena Jorge Elicer)
     // =========================================================================
-    const FORM_ENDPOINT = "
+    const FORM_ENDPOINT = "https://docs.google.com/forms/d/e/1FAIpQLSdVCJtTeSbeAmtgHQDRKEWFMbNqwtrmyPSyZmYkVNiOyJJ5uA/formResponse";
+    const FORM_FIELD = "entry.2044788601";
+    const COOLDOWN_MS = 3000; // 3 segundos de enfriamiento para el mismo código
+
+    // =========================================================================
+    // ESTADO DE LA APLICACIÓN
+    // =========================================================================
+    let html5QrCode = null;
+    let isScanning = false;
+    let audioCtx = null;
+    let lastScannedCode = null;
+    let lastScannedTime = 0;
+    let bannerTimeout = null;
+
+    // Referencias DOM
+    const elTodayDate = document.getElementById("today-date-label");
+    const elTodayCount = document.getElementById("today-count");
+    const elBanner = document.getElementById("status-banner");
+    const elBannerIcon = document.getElementById("status-icon");
+    const elBannerTitle = document.getElementById("status-title");
+    const elBannerSub = document.getElementById("status-subtitle");
+    const elPlaceholder = document.getElementById("camera-placeholder");
+    const btnStart = document.getElementById("btn-start");
+    const btnStop = document.getElementById("btn-stop");
+    const toggleDuplicates = document.getElementById("toggle-duplicates");
+    const manualForm = document.getElementById("manual-form");
+    const manualInput = document.getElementById("manual-code");
+    const historyList = document.getElementById("history-list");
+    const btnClearHistory = document.getElementById("btn-clear-history");
+    const confirmModal = document.getElementById("confirm-modal");
+    const modalCancel = document.getElementById("modal-cancel");
+    const modalConfirm = document.getElementById("modal-confirm");
+
+    // =========================================================================
+    // UTILIDADES DE FECHA Y ALMACENAMIENTO LOCAL (localStorage)
+    // =========================================================================
+    function getTodayKey() {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, "0");
+      const d = String(now.getDate()).padStart(2, "0");
+      return `${y}-${m}-${d}`;
+    }
+
+    function getStorageKey() {
+      return `novena_jorge_elicer_2026_scans_${getTodayKey()}`;
+    }
+
+    function loadTodayRecords() {
+      try {
+        const raw = localStorage.getItem(getStorageKey());
+        return raw ? JSON.parse(raw) : [];
+      } catch (e) {
+        return [];
+      }
+    }
+
+    function saveTodayRecords(records) {
+      try {
+        localStorage.setItem(getStorageKey(), JSON.stringify(records));
+      } catch (e) {
+        console.error("No se pudo guardar en localStorage:", e);
+      }
+    }
+
+    function formatTodayLabel() {
+      const now = new Date();
+      return now.toLocaleDateString("es-CO", {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        year: "numeric"
+      });
+    }
+
+    // =========================================================================
+    // AUDIO (Web Audio API) Y VIBRACIÓN
+    // =========================================================================
+    function ensureAudioContext() {
+      try {
+        if (!audioCtx) {
+          const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+          if (AudioContextClass) {
+            audioCtx = new AudioContextClass();
+          }
+        }
+        if (audioCtx && audioCtx.state === "suspended") {
+          audioCtx.resume();
+        }
+      } catch (e) {
+        console.warn("AudioContext no disponible:", e);
+      }
+    }
+
+    // Bip agudo y claro para registro exitoso
+    function playSuccessBeep() {
+      ensureAudioContext();
+      if (!audioCtx) return;
+      try {
+        const now = audioCtx.currentTime;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(1174.66, now); // D6
+        osc.frequency.setValueAtTime(1567.98, now + 0.07); // G6
+        gain.gain.setValueAtTime(0.28, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.23);
+      } catch (e) {}
+    }
+
+    // Doble tono grave para código repetido hoy
+    function playDuplicateTone() {
+      ensureAudioContext();
+      if (!audioCtx) return;
+      try {
+        const now = audioCtx.currentTime;
+        [0, 0.16].forEach((offset, idx) => {
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(idx === 0 ? 310 : 230, now + offset);
+          gain.gain.setValueAtTime(0.3, now + offset);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.12);
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start(now + offset);
+          osc.stop(now + offset + 0.13);
+        });
+      } catch (e) {}
+    }
+
+    function triggerVibration(pattern) {
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        try {
+          navigator.vibrate(pattern);
+        } catch (e) {}
+      }
+    }
+
+    // =========================================================================
+    // BANNER DE ESTADO Y RENDERIZADO DE HISTORIAL
+    // =========================================================================
+    function setBanner(type, title, subtitle) {
+      clearTimeout(bannerTimeout);
+
+      const baseClasses = "rounded-2xl p-4 border-2 transition-all duration-200 flex items-center gap-3";
+      if (type === "success") {
+        elBanner.className = `${baseClasses} bg-emerald-500 border-emerald-300 text-forest-950 shadow-lg shadow-emerald-500/30`;
+        elBannerIcon.className = "w-10 h-10 rounded-full bg-forest-950/15 flex items-center justify-center text-xl font-black shrink-0";
+        elBannerIcon.textContent = "✓";
+      } else if (type === "duplicate") {
+        elBanner.className = `${baseClasses} bg-amber-400 border-amber-200 text-forest-950 shadow-lg shadow-amber-500/30`;
+        elBannerIcon.className = "w-10 h-10 rounded-full bg-forest-950/15 flex items-center justify-center text-xl font-black shrink-0";
+        elBannerIcon.textContent = "⚠";
+      } else if (type === "error") {
+        elBanner.className = `${baseClasses} bg-rose-600 border-rose-400 text-white shadow-lg`;
+        elBannerIcon.className = "w-10 h-10 rounded-full bg-white/20 flex items-center justify-center text-xl font-black shrink-0";
+        elBannerIcon.textContent = "!";
+      } else {
+        elBanner.className = `${baseClasses} bg-forest-900/90 border-forest-700 text-emerald-100`;
+        elBannerIcon.className = "w-10 h-10 rounded-full bg-forest-800 flex items-center justify-center text-xl shrink-0";
+        elBannerIcon.textContent = isScanning ? "🎯" : "📷";
+      }
+
+      elBannerTitle.textContent = title;
+      elBannerSub.textContent = subtitle;
+
+      // Volver al estado neutral después de 2.8 segundos si el escáner sigue activo
+      if (type === "success" || type === "duplicate") {
+        bannerTimeout = setTimeout(() => {
+          if (isScanning) {
+            setBanner("idle", "Escaneando continuamente...", "Apunta al siguiente carnet QR");
+          }
+        }, 2800);
+      }
+    }
+
+    function renderHistory() {
+      const records = loadTodayRecords();
+      elTodayCount.textContent = records.length;
+
+      if (records.length === 0) {
+        historyList.innerHTML = `<li class="py-4 text-center text-xs text-emerald-200/60">Aún no hay registros hoy.</li>`;
+        return;
+      }
+
+      // Mostrar los más recientes primero (máximo 30 en la lista compacta)
+      const recent = records.slice(0, 30);
+      historyList.innerHTML = recent.map(item => `
+        <li class="py-2.5 flex items-center justify-between text-sm">
+          <div class="flex items-center gap-2.5">
+            <span class="inline-flex items-center justify-center px-2.5 py-0.5 rounded-lg bg-forest-950 border border-gold-500/30 font-extrabold text-gold-400 text-xs">
+              #${item.code}
+            </span>
+            <span class="text-xs text-emerald-100/80">${item.source === "manual" ? "Manual" : "QR"}</span>
+          </div>
+          <span class="text-xs font-mono text-emerald-200/70">${item.time}</span>
+        </li>
+      `).join("");
+    }
+
+    // =========================================================================
+    // EXTRACCIÓN DE CÓDIGO Y ENVÍO A GOOGLE FORMS
+    // =========================================================================
+    function extractChildCode(rawText) {
+      if (!rawText) return null;
+      const text = String(rawText).trim();
+
+      // 1. Intentar extraer el parámetro entry.2044788601=XXX de una URL
+      try {
+        const url = new URL(text);
+        const paramVal = url.searchParams.get(FORM_FIELD);
+        if (paramVal && paramVal.trim()) {
+          return paramVal.trim();
+        }
+      } catch (e) {
+        // No es una URL estándar; probar con regex por si viene parcial
+        const match = text.match(/entry\.2044788601=([^&\s]+)/i);
+        if (match && match[1]) {
+          return decodeURIComponent(match[1]).trim();
+        }
+      }
+
+      // 2. Si es solo un número (ej: "001", "42", "150"), usarlo directamente
+      const numericOnly = text.replace(/^#/, "").trim();
+      if (/^\d{1,5}$/.test(numericOnly)) {
+        return numericOnly;
+      }
+
+      return null;
+    }
+
+    async function sendToGoogleForms(code) {
+      const body = new URLSearchParams();
+      body.append(FORM_FIELD, code);
+
+      try {
+        await fetch(FORM_ENDPOINT, {
+          method: "POST",
+          mode: "no-cors",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"
+          },
+          body: body.toString()
+        });
+        return true;
+      } catch (err) {
+        console.error("Error enviando a Google Forms:", err);
+        return false;
+      }
+    }
+
+    async function processCode(rawValue, source = "qr") {
+      const code = extractChildCode(rawValue);
+      if (!code) {
+        setBanner("error", "Código QR no válido", "Este QR no corresponde a un carnet de novena");
+        playDuplicateTone();
+        return;
+      }
+
+      const now = Date.now();
+
+      // Enfriamiento (cooldown) de 3 segundos para el mismo carnet frente a la cámara
+      if (source === "qr" && code === lastScannedCode && (now - lastScannedTime) < COOLDOWN_MS) {
+        return;
+      }
+      lastScannedCode = code;
+      lastScannedTime = now;
+
+      const records = loadTodayRecords();
+      const alreadyToday = records.some(r => String(r.code).replace(/^0+/, "") === String(code).replace(/^0+/, ""));
+
+      // Verificar protección contra duplicados hoy
+      if (toggleDuplicates.checked && alreadyToday) {
+        playDuplicateTone();
+        triggerVibration([100, 60, 100]);
+        setBanner("duplicate", `⚠ Niño #${code} ya registrado hoy`, "No se envió duplicado a la hoja");
+        return;
+      }
+
+      // Enviar en segundo plano a Google Forms
+      const sent = await sendToGoogleForms(code);
+      if (!sent) {
+        setBanner("error", "Sin conexión a internet", `No se pudo enviar el código #${code}`);
+        playDuplicateTone();
+        return;
+      }
+
+      // Guardar en historial local del día
+      const timeStr = new Date().toLocaleTimeString("es-CO", {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false
+      });
+
+      records.unshift({ code, time: timeStr, source });
+      saveTodayRecords(records);
+      renderHistory();
+
+      // Retroalimentación inmediata
+      playSuccessBeep();
+      triggerVibration(150);
+      setBanner("success", `✓ Niño #${code} registrado`, `Guardado en Google Forms a las ${timeStr}`);
+    }
+
+    // =========================================================================
+    // CONTROL DE LA CÁMARA (html5-qrcode)
+    // =========================================================================
+    async function startScanner() {
+      ensureAudioContext();
+      if (isScanning) return;
+
+      if (typeof Html5Qrcode === "undefined") {
+        setBanner("error", "Error cargando escáner", "Verifica tu conexión a internet y recarga la página");
+        return;
+      }
+
+      try {
+        if (!html5QrCode) {
+          html5QrCode = new Html5Qrcode("reader");
+        }
+
+        elPlaceholder.classList.add("hidden");
+        setBanner("idle", "Iniciando cámara...", "Acepta el permiso de cámara si aparece");
+
+        const config = {
+          fps: 12,
+          qrbox: { width: 220, height: 220 },
+          aspectRatio: 1.0
+        };
+
+        await html5QrCode.start(
+          { facingMode: "environment" },
+          config,
+          (decodedText) => {
+            processCode(decodedText, "qr");
+          },
+          () => {
+            // Errores normales de fotograma sin QR: ignorar silenciosamente
+          }
+        );
+
+        isScanning = true;
+        btnStart.classList.add("hidden");
+        btnStop.classList.remove("hidden");
+        setBanner("idle", "Escaneando continuamente...", "Apunta al siguiente carnet QR");
+      } catch (err) {
+        console.error("Error al iniciar cámara:", err);
+        elPlaceholder.classList.remove("hidden");
+        setBanner("error", "No se pudo abrir la cámara", "Revisa permisos o abre esta página en HTTPS");
+      }
+    }
+
+    async function stopScanner() {
+      if (!html5QrCode || !isScanning) return;
+      try {
+        await html5QrCode.stop();
+        isScanning = false;
+        btnStop.classList.add("hidden");
+        btnStart.classList.remove("hidden");
+        elPlaceholder.classList.remove("hidden");
+        setBanner("idle", "Escáner detenido", "Toca 'Iniciar Escáner' para continuar");
+      } catch (err) {
+        console.error("Error al detener cámara:", err);
+      }
+    }
+
+    // =========================================================================
+    // EVENTOS DE INTERFAZ
+    // =========================================================================
+    btnStart.addEventListener("click", startScanner);
+    btnStop.addEventListener("click", stopScanner);
+
+    manualForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      ensureAudioContext();
+      const val = manualInput.value.trim();
+      if (!val) return;
+      processCode(val, "manual");
+      manualInput.value = "";
+      manualInput.focus();
+    });
+
+    btnClearHistory.addEventListener("click", () => {
+      confirmModal.classList.remove("hidden");
+    });
+
+    modalCancel.addEventListener("click", () => {
+      confirmModal.classList.add("hidden");
+    });
+
+    modalConfirm.addEventListener("click", () => {
+      localStorage.removeItem(getStorageKey());
+      lastScannedCode = null;
+      renderHistory();
+      confirmModal.classList.add("hidden");
+      setBanner("idle", "Historial local limpiado", "Listo para nuevos escaneos");
+    });
+
+    // Inicialización al cargar
+    window.addEventListener("DOMContentLoaded", () => {
+      elTodayDate.textContent = formatTodayLabel();
+      renderHistory();
+    });
+  </script>
+</body>
+</html>
